@@ -1,21 +1,22 @@
-import { StorageKeys, readJson, writeJson, removeKey } from './storage';
-import type { StoredUser, User } from '../types';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db } from './firebase';
+import type { User } from '../types';
 
-function hashPassword(password: string): string {
-  let hash = 0;
-  for (let i = 0; i < password.length; i++) {
-    hash = (hash * 31 + password.charCodeAt(i)) | 0;
-  }
-  return `h_${hash.toString(36)}_${password.length}`;
-}
-
-function toPublicUser(user: StoredUser): User {
-  const { passwordHash: _omit, ...rest } = user;
-  return rest;
-}
-
-export async function listUsers(): Promise<StoredUser[]> {
-  return readJson<StoredUser[]>(StorageKeys.Users, []);
+function mapUser(fbUser: FirebaseUser, name?: string | null, createdAt?: string): User {
+  return {
+    id: fbUser.uid,
+    name: name ?? fbUser.displayName ?? fbUser.email?.split('@')[0] ?? 'Usuário',
+    email: fbUser.email ?? '',
+    createdAt: createdAt ?? new Date(fbUser.metadata.creationTime ?? Date.now()).toISOString(),
+  };
 }
 
 export async function register(input: {
@@ -31,43 +32,46 @@ export async function register(input: {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('E-mail inválido.');
   if (password.length < 6) throw new Error('A senha deve ter ao menos 6 caracteres.');
 
-  const users = await listUsers();
-  if (users.some((u) => u.email === email)) {
-    throw new Error('Já existe um usuário com este e-mail.');
-  }
+  const credential = await createUserWithEmailAndPassword(auth, email, password);
+  await updateProfile(credential.user, { displayName: name });
 
-  const user: StoredUser = {
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+  await setDoc(doc(db, 'users', credential.user.uid), {
     name,
     email,
-    createdAt: new Date().toISOString(),
-    passwordHash: hashPassword(password),
-  };
+    createdAt: serverTimestamp(),
+  });
 
-  await writeJson(StorageKeys.Users, [...users, user]);
-  await writeJson(StorageKeys.Session, { userId: user.id });
-  return toPublicUser(user);
+  return mapUser(credential.user, name);
 }
 
 export async function login(email: string, password: string): Promise<User> {
-  const users = await listUsers();
   const normalized = email.trim().toLowerCase();
-  const user = users.find((u) => u.email === normalized);
-  if (!user || user.passwordHash !== hashPassword(password)) {
-    throw new Error('Credenciais inválidas.');
-  }
-  await writeJson(StorageKeys.Session, { userId: user.id });
-  return toPublicUser(user);
+  const credential = await signInWithEmailAndPassword(auth, normalized, password);
+  const profileSnap = await getDoc(doc(db, 'users', credential.user.uid));
+  const profile = profileSnap.data();
+  return mapUser(credential.user, profile?.name, profile?.createdAt?.toDate()?.toISOString());
 }
 
 export async function logout(): Promise<void> {
-  await removeKey(StorageKeys.Session);
+  await signOut(auth);
 }
 
 export async function getCurrentUser(): Promise<User | null> {
-  const session = await readJson<{ userId?: string }>(StorageKeys.Session, {});
-  if (!session.userId) return null;
-  const users = await listUsers();
-  const user = users.find((u) => u.id === session.userId);
-  return user ? toPublicUser(user) : null;
+  const fbUser = auth.currentUser;
+  if (!fbUser) return null;
+  const profileSnap = await getDoc(doc(db, 'users', fbUser.uid));
+  const profile = profileSnap.data();
+  return mapUser(fbUser, profile?.name, profile?.createdAt?.toDate()?.toISOString());
+}
+
+export function subscribeToAuthChanges(cb: (user: User | null) => void): () => void {
+  return onAuthStateChanged(auth, async (fbUser) => {
+    if (!fbUser) {
+      cb(null);
+      return;
+    }
+    const profileSnap = await getDoc(doc(db, 'users', fbUser.uid));
+    const profile = profileSnap.data();
+    cb(mapUser(fbUser, profile?.name, profile?.createdAt?.toDate()?.toISOString()));
+  });
 }

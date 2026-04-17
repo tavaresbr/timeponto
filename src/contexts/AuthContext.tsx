@@ -1,5 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { getCurrentUser, login as loginService, logout as logoutService, register as registerService } from '../services/auth';
+import {
+  login as loginService,
+  logout as logoutService,
+  register as registerService,
+  subscribeToAuthChanges,
+} from '../services/auth';
 import type { User } from '../types';
 
 type AuthState = {
@@ -17,24 +22,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    getCurrentUser()
-      .then(setUser)
-      .finally(() => setLoading(false));
+    const unsubscribe = subscribeToAuthChanges((next) => {
+      setUser(next);
+      setLoading(false);
+    });
+    return unsubscribe;
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
-    const next = await loginService(email, password);
-    setUser(next);
+    await loginService(email, password);
   }, []);
 
   const register = useCallback(async (name: string, email: string, password: string) => {
-    const next = await registerService({ name, email, password });
-    setUser(next);
+    await registerService({ name, email, password });
   }, []);
 
   const logout = useCallback(async () => {
     await logoutService();
-    setUser(null);
   }, []);
 
   const value = useMemo(
